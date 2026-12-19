@@ -5,9 +5,8 @@ from typing import List, Optional
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 import requests
 import io
-import math
 
-app = FastAPI(title="Smart Collage API")
+app = FastAPI(title="Smart Collage API - Justified Pro")
 
 class CollageRequest(BaseModel):
     image_urls: List[str]
@@ -19,64 +18,66 @@ def download_image(url: str) -> Optional[Image.Image]:
         res = requests.get(url, timeout=15)
         if res.status_code == 200:
             img = Image.open(io.BytesIO(res.content))
-            img = ImageOps.exif_transpose(img)  # แก้รูปหมุนตะแคงจากมือถืออัตโนมัติ
+            img = ImageOps.exif_transpose(img)
             return img.convert("RGB")
     except Exception as e:
         print(f"Download error {url}: {e}")
     return None
 
-def get_layout_slots(count: int, is_landscape_canvas: bool):
-    # พิกัดเป็นสัดส่วน 0-1000 (x, y, w, h, orient)
-    if is_landscape_canvas:
-        layouts = {
-            1: [(0, 0, 1000, 1000)],
-            2: [(0, 0, 1000, 500), (0, 500, 1000, 500)],
-            3: [(0, 0, 1000, 550), (0, 550, 500, 450), (500, 550, 500, 450)],
-            4: [(0, 0, 500, 500), (500, 0, 500, 500), (0, 500, 500, 500), (500, 500, 500, 500)],
-            5: [(0, 0, 500, 500), (500, 0, 500, 500), (0, 500, 333, 500), (333, 500, 334, 500), (667, 500, 333, 500)],
-            6: [(0, 0, 333, 500), (333, 0, 334, 500), (667, 0, 333, 500), (0, 500, 333, 500), (333, 500, 334, 500), (667, 500, 333, 500)],
-            7: [(0, 0, 667, 380), (667, 0, 333, 380), (0, 380, 500, 310), (500, 380, 500, 310), (0, 690, 333, 310), (333, 690, 334, 310), (667, 690, 333, 310)],
-            8: [(0, 0, 667, 400), (667, 0, 333, 400), (0, 400, 333, 300), (333, 400, 334, 300), (667, 400, 333, 300), (0, 700, 333, 300), (333, 700, 334, 300), (667, 700, 333, 300)],
-            9: [(0, 0, 333, 333), (333, 0, 334, 333), (667, 0, 333, 333), (0, 333, 333, 334), (333, 333, 334, 334), (667, 333, 333, 334), (0, 667, 333, 333), (333, 667, 334, 333), (667, 667, 333, 333)],
-        }
-    else:
-        # ค่าเริ่มต้น: แนวตั้ง 3:4 หรือ จัตุรัส 1:1
-        layouts = {
-            1: [(0, 0, 1000, 1000)],
-            2: [(0, 0, 1000, 500), (0, 500, 1000, 500)],
-            3: [(0, 0, 580, 1000), (580, 0, 420, 500), (580, 500, 420, 500)],
-            4: [(0, 0, 500, 500), (500, 0, 500, 500), (0, 500, 500, 500), (500, 500, 500, 500)],
-            5: [(0, 0, 500, 520), (500, 0, 500, 520), (0, 520, 333, 480), (333, 520, 334, 480), (667, 520, 333, 480)],
-            6: [(0, 0, 500, 333), (500, 0, 500, 333), (0, 333, 500, 334), (500, 333, 500, 334), (0, 667, 500, 333), (500, 667, 500, 333)],
-            7: [(0, 0, 667, 400), (667, 0, 333, 400), (0, 400, 500, 300), (500, 400, 500, 300), (0, 700, 333, 300), (333, 700, 334, 300), (667, 700, 333, 300)],
-            8: [(0, 0, 667, 440), (667, 0, 333, 440), (0, 440, 333, 280), (333, 440, 334, 280), (667, 440, 333, 280), (0, 720, 333, 280), (333, 720, 334, 280), (667, 720, 333, 280)],
-            9: [(0, 0, 333, 333), (333, 0, 334, 333), (667, 0, 333, 333), (0, 333, 333, 334), (333, 333, 334, 334), (667, 333, 333, 334), (0, 667, 333, 333), (333, 667, 334, 333), (667, 667, 333, 333)],
-        }
-    return layouts.get(min(count, 9), layouts[9])
+def group_into_smart_rows(imgs: list):
+    n = len(imgs)
+    if n == 1:
+        return [imgs]
+    if n == 2:
+        # ถ้าแนวตั้งทั้งคู่ -> วางซ้าย-ขวา เต็มแผ่นสวย
+        if all(x["ratio"] < 0.95 for x in imgs):
+            return [imgs]
+        return [[imgs[0]], [imgs[1]]]
 
-def fit_or_crop_image(img: Image.Image, box_w: int, box_h: int) -> Image.Image:
-    orig_w, orig_h = img.size
-    img_ratio = orig_w / orig_h
-    box_ratio = box_w / box_h
-    ratio_diff = max(img_ratio / box_ratio, box_ratio / img_ratio)
-    cover_loss = 1.0 - (1.0 / ratio_diff)
+    portraits = [x for x in imgs if x["ratio"] < 0.95]
+    landscapes = [x for x in imgs if x["ratio"] >= 0.95]
 
-    if cover_loss <= 0.30:
-        # ตัดขอบไม่เกิน 30% -> เต็มช่องสวยไม่มีขอบขาว
-        return ImageOps.fit(img, (box_w, box_h), method=Image.Resampling.LANCZOS)
-    else:
-        # สัดส่วนต่างกันมาก -> ย่อพอดีกรอบ (Contain) ไม่ตัดรายละเอียดการทำงานทิ้ง
-        bg = Image.new("RGB", (box_w, box_h), (242, 244, 247))
-        thumb = img.copy()
-        thumb.thumbnail((box_w, box_h), Image.Resampling.LANCZOS)
-        offset_x = (box_w - thumb.width) // 2
-        offset_y = (box_h - thumb.height) // 2
-        bg.paste(thumb, (offset_x, offset_y))
-        return bg
+    rows = []
+    # รูปแนวนอน: วางแถวละ 1-2 รูป
+    i = 0
+    while i < len(landscapes):
+        if len(landscapes) - i == 1:
+            rows.append([landscapes[i]])
+            i += 1
+        elif len(landscapes) - i >= 2 and n >= 5:
+            rows.append(landscapes[i:i+2])
+            i += 2
+        else:
+            rows.append([landscapes[i]])
+            i += 1
+
+    # รูปแนวตั้ง: วางแถวละ 2-3 รูป
+    j = 0
+    while j < len(portraits):
+        rem = len(portraits) - j
+        if rem == 4:
+            rows.append(portraits[j:j+2])
+            rows.append(portraits[j+2:j+4])
+            j += 4
+        elif rem >= 3 and n >= 6:
+            rows.append(portraits[j:j+3])
+            j += 3
+        elif rem >= 2:
+            rows.append(portraits[j:j+2])
+            j += 2
+        else:
+            if rows:
+                shortest_row = min(rows, key=lambda r: len(r))
+                shortest_row.append(portraits[j])
+            else:
+                rows.append([portraits[j]])
+            j += 1
+
+    return rows
 
 @app.get("/")
 def health_check():
-    return {"status": "ok", "service": "Smart Collage API"}
+    return {"status": "ok", "service": "Smart Collage API - Justified Pro"}
 
 @app.post("/collage")
 def create_collage(req: CollageRequest):
@@ -84,59 +85,44 @@ def create_collage(req: CollageRequest):
     for url in req.image_urls[:9]:
         im = download_image(url)
         if im:
-            imgs.append({"img": im, "ratio": im.width / im.height, "used": False})
+            imgs.append({"img": im, "ratio": im.width / max(1, im.height)})
 
     if not imgs:
         raise HTTPException(status_code=400, detail="No valid images downloaded")
 
-    # นับสัดส่วนภาพเพื่อเลือก Canvas (3:4 แนวตั้ง / 4:3 แนวนอน / 1:1 จัตุรัส)
-    count_l = sum(1 for x in imgs if x["ratio"] > 1.08)
-    count_p = sum(1 for x in imgs if x["ratio"] < 0.92)
-    total = len(imgs)
-
-    if total == 1:
-        r = imgs[0]["ratio"]
-        if r > 1.0:
-            canvas_w, canvas_h, is_land = 1200, int(1200 / r), True
-        else:
-            canvas_h, canvas_w, is_land = 1600, int(1600 * r), False
-    elif count_l / total >= 0.75:
-        canvas_w, canvas_h, is_land = 1600, 1200, True   # 4:3 แนวนอน
-    elif count_p == 0 and count_l == 0:
-        canvas_w, canvas_h, is_land = 1200, 1200, False  # 1:1 จัตุรัส
-    else:
-        canvas_w, canvas_h, is_land = 1200, 1600, False  # 3:4 แนวตั้ง (ค่าเริ่มต้น)
-
-    canvas = Image.new("RGB", (canvas_w, canvas_h), (255, 255, 255))
+    canvas_w = 1200
     gap = 6
-    slots = get_layout_slots(total, is_land)
+    rows = group_into_smart_rows(imgs)
 
-    for (sx, sy, sw, sh) in slots:
-        box_x = int((sx / 1000.0) * (canvas_w - gap)) + gap
-        box_y = int((sy / 1000.0) * (canvas_h - gap)) + gap
-        box_w = int((sw / 1000.0) * (canvas_w - gap)) - gap
-        box_h = int((sh / 1000.0) * (canvas_h - gap)) - gap
-        box_ratio = box_w / max(1, box_h)
+    row_heights = []
+    for row in rows:
+        sum_ratios = sum(item["ratio"] for item in row)
+        avail_w = canvas_w - gap * (len(row) + 1)
+        row_h = int(avail_w / sum_ratios)
+        row_h = max(220, min(row_h, 900))
+        row_heights.append(row_h)
 
-        # จับคู่รูปที่ยังไม่ใช้และสัดส่วนใกล้เคียงกับช่องที่สุด
-        best_item = None
-        best_diff = float("inf")
-        for item in imgs:
-            if item["used"]:
-                continue
-            diff = max(item["ratio"] / box_ratio, box_ratio / item["ratio"])
-            if diff < best_diff:
-                best_diff = diff
-                best_item = item
+    total_h = sum(row_heights) + gap * (len(rows) + 1)
+    canvas = Image.new("RGB", (canvas_w, total_h), (255, 255, 255))
 
-        if not best_item:
-            continue
-        best_item["used"] = True
+    y_cursor = gap
+    for row, row_h in zip(rows, row_heights):
+        avail_w = canvas_w - gap * (len(row) + 1)
+        sum_ratios = sum(item["ratio"] for item in row)
+        x_cursor = gap
 
-        tile = fit_or_crop_image(best_item["img"], box_w, box_h)
-        canvas.paste(tile, (box_x, box_y))
+        for idx, item in enumerate(row):
+            if idx == len(row) - 1:
+                box_w = canvas_w - gap - x_cursor
+            else:
+                box_w = int((item["ratio"] / sum_ratios) * avail_w)
 
-    # วาดลายน้ำมุมขวาล่าง
+            tile = ImageOps.fit(item["img"], (max(1, box_w), max(1, row_h)), method=Image.Resampling.LANCZOS)
+            canvas.paste(tile, (x_cursor, y_cursor))
+            x_cursor += box_w + gap
+
+        y_cursor += row_h + gap
+
     if req.watermark:
         text = f"{req.watermark} {req.page_tag}".strip()
         draw = ImageDraw.Draw(canvas, "RGBA")
@@ -148,8 +134,8 @@ def create_collage(req: CollageRequest):
         bbox = draw.textbbox((0, 0), text, font=font)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
         pad_x, pad_y = 24, 14
-        rx2 = canvas_w - 24
-        ry2 = canvas_h - 24
+        rx2 = canvas_w - 22
+        ry2 = total_h - 22
         rx1 = rx2 - tw - pad_x * 2
         ry1 = ry2 - th - pad_y * 2
 
@@ -157,5 +143,5 @@ def create_collage(req: CollageRequest):
         draw.text((rx1 + pad_x, ry1 + pad_y - 4), text, font=font, fill=(255, 153, 0, 255))
 
     buf = io.BytesIO()
-    canvas.save(buf, format="JPEG", quality=90)
-    return Response(content=buf.getvalue(), media_type="image/jpeg") 
+    canvas.save(buf, format="JPEG", quality=92)
+    return Response(content=buf.getvalue(), media_type="image/jpeg")
